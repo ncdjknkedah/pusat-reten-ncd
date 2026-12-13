@@ -46,6 +46,10 @@
   .btn{font:inherit;font-size:15px;font-weight:600;text-decoration:none;padding:9px 14px;border-radius:9px;background:var(--navy);color:#fff;border:0;cursor:pointer}
   .btn:hover{background:var(--navy-2)}
   .btn.ghost{background:#fff;color:var(--navy);border:1px solid var(--navy)}
+  .links{display:flex;flex-direction:column;gap:6px;width:100%}
+  .lrow{display:flex;align-items:center;gap:8px;padding:6px 8px;background:#f6f9fc;border:1px solid var(--line);border-radius:9px}
+  .lname{flex:1;font-size:14px;font-weight:600;color:var(--navy)}
+  .btn.sm{font-size:14px;padding:6px 12px}
   .pending{font-size:14px;color:var(--amber);background:var(--amber-bg);padding:7px 11px;border-radius:8px}
   .msg{background:#fff;border:1px solid var(--line);border-radius:12px;padding:22px;text-align:center;color:var(--muted)}
   .msg.err{border-color:#fecaca;color:#991b1b;background:#fef2f2;text-align:left}
@@ -77,6 +81,7 @@
     <div class="search">
       <input id="q" type="search" placeholder="Cari tajuk reten, no. borang atau PIC..." aria-label="Cari">
       <select id="freq" aria-label="Kekerapan"><option value="">Semua kekerapan</option></select>
+      <select id="lvl" aria-label="Peringkat"><option value="">Semua peringkat</option><option value="kk">Klinik Kesihatan</option><option value="pkd">Pejabat Kesihatan Daerah</option><option value="neg">Negeri Kedah</option></select>
     </div>
     <div class="chips" id="chips"></div>
   </div>
@@ -119,20 +124,40 @@ function toObjects(table){
              hq:"Penerima di HQ",fmt:"Format Templat",link:"Link Templat",ver:"Versi",upd:"Tarikh Kemaskini",
              pic:"PIC Negeri",akses:"Akses",status:"Status",cat:"Catatan"};
   const idx = Object.fromEntries(Object.entries(K).map(([k,v]) => [k, key(v)]));
-  return table.slice(1).map(r => Object.fromEntries(Object.keys(K).map(k => [k, idx[k] >= 0 ? (r[idx[k]]||"").trim() : ""])))
+  // lajur link ikut peringkat: dikesan daripada tajuk lajur yang mengandungi "link" + klinik/daerah/negeri
+  const hl = head.map(h => h.toLowerCase().replace(/\s+/g, " "));
+  const lvIdx = LEVELS.map(L => hl.findIndex(h => h.includes("link") && L.match.test(h)));
+  return table.slice(1).map(r => {
+      const o = Object.fromEntries(Object.keys(K).map(k => [k, idx[k] >= 0 ? (r[idx[k]]||"").trim() : ""]));
+      o.links = {};
+      LEVELS.forEach((L, i) => { const u = lvIdx[i] >= 0 ? safeLink(r[lvIdx[i]]) : ""; if (u) o.links[L.k] = u; });
+      if (!Object.keys(o.links).length && safeLink(o.link)) o.links.umum = safeLink(o.link);   // format lama: satu lajur link
+      return o;
+    })
     .filter(o => o.tajuk && o.akses.toLowerCase() === "umum" && o.status.toLowerCase() === "aktif");
 }
 
-function safeLink(u){ try{ const x=new URL(u); return /^https?:$/.test(x.protocol) ? x.href : ""; }catch{ return ""; } }
+const LEVELS = [
+  { k:"kk",  label:"Klinik Kesihatan",         match:/klinik/ },
+  { k:"pkd", label:"Pejabat Kesihatan Daerah", match:/daerah/ },
+  { k:"neg", label:"Negeri Kedah",             match:/negeri/ }
+];
+function safeLink(u){
+  u = String(u || "").trim().split(/\s+/)[0];
+  if (!u) return "";
+  if (!/^[a-z]+:\/\//i.test(u) && /^[\w-]+(\.[\w-]+)+\//.test(u)) u = "https://" + u;   // link tanpa https://
+  try{ const x = new URL(u); return /^https?:$/.test(x.protocol) ? x.href : ""; }catch{ return ""; }
+}
 
 function render(){
-  const q = $("q").value.trim().toLowerCase(), fq = $("freq").value;
+  const q = $("q").value.trim().toLowerCase(), fq = $("freq").value, lv = $("lvl").value;
   const hit = rows.filter(r =>
-    (!prog || r.prog === prog) && (!fq || r.kek === fq) &&
+    (!prog || r.prog === prog) && (!fq || r.kek === fq) && (!lv || r.links[lv]) &&
     (!q || [r.tajuk,r.ruj,r.pic,r.prog,r.id].join(" ").toLowerCase().includes(q)));
 
-  const ready = rows.filter(r => safeLink(r.link)).length;
-  $("stats").innerHTML = `<span><b>${rows.length}</b> templat</span><span><b>${ready}</b> boleh dimuat turun</span>` +
+  const ready = rows.filter(r => Object.keys(r.links).length).length;
+  const perLv = LEVELS.map(L => `<span>${L.label}: <b>${rows.filter(r => r.links[L.k]).length}</b></span>`).join("");
+  $("stats").innerHTML = `<span><b>${rows.length}</b> reten</span><span><b>${ready}</b> ada templat</span>${perLv}` +
     (hit.length !== rows.length ? `<span>Paparan: <b>${hit.length}</b></span>` : "");
 
   if(!hit.length){ $("list").innerHTML = `<div class="msg">Tiada templat sepadan dengan carian.</div>`; return; }
@@ -145,14 +170,15 @@ function render(){
 }
 
 function card(r){
-  const link = safeLink(r.link);
   const meta = [["No. borang",r.ruj],["Tarikh akhir",r.due],["Hantar ke",r.hq],["PIC negeri",r.pic],["Catatan",r.cat]]
     .filter(([,v]) => v).map(([k,v]) => `<dt>${k}</dt><dd>${esc(v)}</dd>`).join("");
   const tags = [r.kek && `<span class="tag freq">${esc(r.kek)}</span>`, r.fmt && `<span class="tag">${esc(r.fmt)}</span>`,
     r.ver && `<span class="tag">${esc(r.ver)}</span>`, r.upd && `<span class="tag">Kemaskini ${esc(r.upd)}</span>`].filter(Boolean).join("");
-  const act = link
-    ? `<a class="btn" href="${esc(link)}" target="_blank" rel="noopener">Buka templat</a>
-       <button class="btn ghost" data-copy="${esc(link)}">Salin link</button>`
+  const lv = [...LEVELS, { k:"umum", label:"Templat" }].filter(L => r.links[L.k]);
+  const act = lv.length
+    ? `<div class="links">${lv.map(L => `<div class="lrow"><span class="lname">${L.label}</span>
+         <a class="btn sm" href="${esc(r.links[L.k])}" target="_blank" rel="noopener">Buka</a>
+         <button class="btn ghost sm" data-copy="${esc(r.links[L.k])}" title="Salin link">Salin</button></div>`).join("")}</div>`
     : `<span class="pending">Templat sedang dikemas kini</span>`;
   return `<article class="card"><div class="tags">${tags}</div><h3>${esc(r.tajuk)}</h3>
     ${meta ? `<dl class="meta">${meta}</dl>` : ""}<div class="actions">${act}</div></article>`;
@@ -182,6 +208,7 @@ document.addEventListener("click", e => {
 });
 $("q").addEventListener("input", render);
 $("freq").addEventListener("change", render);
+$("lvl").addEventListener("change", render);
 
 fetch(CSV_URL, {cache:"no-store"})
   .then(r => { if(!r.ok) throw new Error("HTTP " + r.status); return r.text(); })
